@@ -41,3 +41,4 @@ vcpkg/
 vcpkg_installed/
 vcpkg_binaries/
 vcpkg_deps_from_source/
+cloud_artifacts/
