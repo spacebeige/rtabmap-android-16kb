@@ -21,8 +21,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
-import android.support.v4.app.ActivityCompat;
-import android.support.v4.content.ContextCompat;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 
 /** Helper to ask camera permission. */
 public class PermissionHelper {
@@ -36,11 +36,23 @@ public class PermissionHelper {
 
 	/** Check to see we have the necessary permissions for this app. */
 	public static boolean hasPermission(Activity activity, String permission) {
+		if (Manifest.permission.WRITE_EXTERNAL_STORAGE.equals(permission) ||
+		    Manifest.permission.READ_EXTERNAL_STORAGE.equals(permission)) {
+			if (activity.getApplicationInfo().targetSdkVersion >= 30) {
+				return true;
+			}
+		}
 		return ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED;
 	}
 
 	/** Check to see we have the necessary permissions for this app, and ask for them if we don't. */
 	public static void requestPermission(Activity activity, String permission) {
+		if (Manifest.permission.WRITE_EXTERNAL_STORAGE.equals(permission) ||
+		    Manifest.permission.READ_EXTERNAL_STORAGE.equals(permission)) {
+			if (activity.getApplicationInfo().targetSdkVersion >= 30) {
+				return;
+			}
+		}
 		int requestCode = -1;
 		if (permission == Manifest.permission.CAMERA) {
 			requestCode = CAMERA_CODE;

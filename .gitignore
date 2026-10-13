@@ -6,13 +6,22 @@
 cmake-build-debug/
 app/android/.classpath
 app/android/.project
-app/android/AndroidManifest.xml
 app/android/res/raw/
 compile_flags.txt
 tags
-build_*
+/build_*
 *.bak
-build-*
+/build-*
+
+# Gradle & Android build outputs
+.gradle/
+build/
+app/android/build/
+local.properties
+*.apk
+*.aab
+.cxx/
+.externalNativeBuild/
 
 # Coverage (coverage-report.sh / .github/workflows/coverage.yml)
 coverage-html/

@@ -1,0 +1,188 @@
+name: Android 16 KB RTAB-Map Build & Verify
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-verify:
+    name: Build & Verify 16 KB APK
+    runs-on: ubuntu-24.04
+
+    steps:
+      # =======================================================================
+      # Stage A — Preflight
+      # =======================================================================
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Record Commit SHA & Runner Environment
+        run: |
+          echo "=== Commit Information ==="
+          echo "Commit SHA: ${{ github.sha }}"
+          echo "Ref: ${{ github.ref }}"
+          echo "Actor: ${{ github.actor }}"
+          
+          echo "=== CPU Info ==="
+          nproc
+          lscpu | grep "Model name\|CPU(s):"
+          
+          echo "=== Memory Info ==="
+          free -h
+          
+          echo "=== Initial Disk Space ==="
+          df -h /
+
+      - name: Prune Runner Disk Space for Docker Build
+        run: |
+          echo "Freeing runner disk space..."
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/boost
+          sudo docker system prune -af || true
+          echo "=== Available Disk Space After Pruning ==="
+          df -h /
+
+      - name: Confirm Required Files & Docker
+        run: |
+          test -f build.gradle || (echo "Missing build.gradle" && exit 1)
+          test -f app/android/build.gradle || (echo "Missing app/android/build.gradle" && exit 1)
+          test -f check_elf_alignment.sh || (echo "Missing check_elf_alignment.sh" && exit 1)
+          docker --version || (echo "Docker not found" && exit 1)
+
+      # =======================================================================
+      # Stage B — Set up Toolchain
+      # =======================================================================
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Set up Android SDK & Build Tools
+        run: |
+          echo "Configuring Android SDK..."
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          mkdir -p $ANDROID_HOME/licenses
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "build-tools;35.0.0"
+
+      # =======================================================================
+      # Stage C — Rebuild Native Mapping Engine (libNativeRTABMap.so) with 16 KB Alignment
+      # =======================================================================
+      - name: Pull RTAB-Map Android Build Environment
+        run: |
+          echo "Pulling introlab3it/rtabmap:android-noble-deps..."
+          docker pull introlab3it/rtabmap:android-noble-deps
+
+      - name: Rebuild Native RTAB-Map Components with 16 KB Linker Flags
+        run: |
+          echo "Compiling RTAB-Map native core and JNI bridge in Docker container..."
+          chmod +x scripts/build_android_native.sh
+          docker run --rm -v "${{ github.workspace }}:/root/rtabmap-tango" -w /root/rtabmap-tango introlab3it/rtabmap:android-noble-deps /bin/bash /root/rtabmap-tango/scripts/build_android_native.sh
+
+      - name: Verify Rebuilt libNativeRTABMap.so ELF Alignment
+        run: |
+          echo "Verifying rebuilt libNativeRTABMap.so..."
+          test -f app/android/jniLibs/arm64-v8a/libNativeRTABMap.so || (echo "Rebuilt library not found!" && exit 1)
+          readelf -l app/android/jniLibs/arm64-v8a/libNativeRTABMap.so | grep -A 1 LOAD
+          chmod +x check_elf_alignment.sh
+          ./check_elf_alignment.sh app/android/jniLibs/arm64-v8a/libNativeRTABMap.so
+
+      # =======================================================================
+      # Stage D — Build the Android APK
+      # =======================================================================
+      - name: Build Release and Debug APKs
+        run: |
+          chmod +x gradlew
+          echo "Building non-debuggable Release APK..."
+          ./gradlew assembleRelease --stacktrace
+          
+          echo "Building Debug APK..."
+          ./gradlew assembleDebug --stacktrace
+          
+          ls -lh app/android/build/outputs/apk/release/
+          ls -lh app/android/build/outputs/apk/debug/
+
+      - name: Verify Release APK Non-Debuggable Manifest
+        run: |
+          RELEASE_APK="app/android/build/outputs/apk/release/app-release.apk"
+          test -s "$RELEASE_APK" || (echo "Release APK missing or empty!" && exit 1)
+          
+          echo "Checking badging for debuggable flag..."
+          BADGING=$($ANDROID_HOME/build-tools/34.0.0/aapt2 dump badging "$RELEASE_APK")
+          if echo "$BADGING" | grep -q "application-debuggable"; then
+            echo "ERROR: Release APK must not be debuggable!"
+            exit 1
+          else
+            echo "CONFIRMED: Release APK is non-debuggable (android:debuggable=false)."
+          fi
+
+      # =======================================================================
+      # Stage E — Verify 16 KB Compatibility
+      # =======================================================================
+      - name: Verify ELF Segment Alignment (16 KB)
+        run: |
+          RELEASE_APK="app/android/build/outputs/apk/release/app-release.apk"
+          echo "Running check_elf_alignment.sh against Release APK..."
+          ./check_elf_alignment.sh "$RELEASE_APK" | tee elf_alignment_report.txt
+          
+          if grep -q "UNALIGNED" elf_alignment_report.txt; then
+            echo "ERROR: Found unaligned native libraries in Release APK!"
+            exit 1
+          fi
+          echo "SUCCESS: All native libraries in Release APK are 16 KB/64 KB aligned!"
+
+      - name: Verify APK ZIP Alignment (16 KB)
+        run: |
+          RELEASE_APK="app/android/build/outputs/apk/release/app-release.apk"
+          echo "Verifying APK ZIP alignment with zipalign..."
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$ANDROID_HOME/build-tools/34.0.0:$PATH"
+          zipalign -v -c -P 16 4 "$RELEASE_APK" | tee zip_alignment_report.txt || {
+            echo "ERROR: APK ZIP alignment failed!"
+            exit 1
+          }
+          echo "SUCCESS: Release APK passed 16 KB ZIP alignment verification!"
+
+      # =======================================================================
+      # Stage F — Publish Artifacts
+      # =======================================================================
+      - name: Prepare Artifact Bundle
+        run: |
+          mkdir -p artifacts
+          cp app/android/build/outputs/apk/release/app-release.apk artifacts/RTABMap-release-16kb.apk
+          cp app/android/build/outputs/apk/debug/app-debug.apk artifacts/RTABMap-debug-16kb.apk
+          cp elf_alignment_report.txt artifacts/
+          cp zip_alignment_report.txt artifacts/
+          
+          cat <<EOF > artifacts/build_summary.txt
+          RTAB-Map Android 16 KB Cloud Build Summary
+          Commit SHA: ${{ github.sha }}
+          Built on: $(date -u)
+          Runner: ubuntu-24.04
+          APK File: RTABMap-release-16kb.apk
+          ELF Alignment: Passed (16 KB / 64 KB)
+          ZIP Alignment: Passed (-P 16 4)
+          Debuggable: False
+          EOF
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rtabmap-android-16kb-artifacts
+          path: artifacts/
+          retention-days: 30

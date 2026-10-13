@@ -56,6 +56,17 @@ IF(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
 ENDIF(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
 MESSAGE(STATUS "MOBILE_BUILD=${MOBILE_BUILD}")
 
+IF(ANDROID)
+    SET(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384")
+    SET(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384")
+ENDIF(ANDROID)
+
+IF(NOT COMMAND find_host_program)
+  macro( find_host_program )
+    find_program( ${ARGN} )
+  endmacro()
+ENDIF()
+
 IF(NOT MOBILE_BUILD)
     SET(CMAKE_DEBUG_POSTFIX "d")
     option(FLANN_KDTREE_MEM_OPT  "Disable multi-threaded FLANN kd-tree to minimize memory allocations"   OFF)
